@@ -149,12 +149,146 @@ async def test_ein_403_wird_nicht_wiederholt(monkeypatch):
     assert len(calls) == 1, "auch der dritte Versuch macht aus einem 403 kein 200"
 
 
-async def test_ein_404_ist_eine_antwort_kein_fehler(monkeypatch):
+async def test_ein_404_ausserhalb_des_bestands_ist_eine_antwort(monkeypatch):
+    """Ohne Bestandseintrag gibt es keinen Zeugen gegen den 404.
+
+    Dieser Test hiess bis Dezember 2026 ``test_ein_404_ist_eine_antwort_kein_
+    fehler`` und hielt das für 412.100 fest. Die Live-Suite widerlegte genau
+    diesen Fall dreimal: Das Volksschulgesetz kam mit 404 zurück und war am
+    nächsten Tag wieder da. Die Prämisse gilt nur dort, wo der Bestand dem
+    404 nicht widerspricht.
+    """
     calls = _stub_safe_get(monkeypatch, [_resp(404)])
-    result = await api_client.fetch_zhlex_metadata(SR)
+    result = await api_client.fetch_zhlex_metadata("999.999", im_bestand=False)
     assert result["found"] is False
     assert "nicht auf zh.ch gefunden" in result["message"]
     assert len(calls) == 1
+    assert "diagnostics" not in result
+
+
+# --- Ein 404, dem der Bestand widerspricht -----------------------------------
+
+
+def _resp_404_wie_gemessen(backend: str = "C6608F31F6DAB36FEB9455E14756392D") -> httpx.Response:
+    """Ein 404 des Permalink-Dienstes, wie ihn die Quelle für eine unbekannte
+    Ordnungsnummer liefert (gemessen am 2026-12-07 um 11:36 UTC, per curl auf
+    ``lawcollection-directlink?Open&Ordnr=999.999``): leerer Körper,
+    ``content-length: 0``, ``x-cache: MISS`` und ein Affinitäts-Cookie, dessen
+    Wert das Backend nennt. Die beiden Werte, die vorkamen, waren ``56D9…``
+    und ``C660…``.
+
+    Den falschen 404 für 412.100 hat niemand aufgezeichnet. Bekannt ist nur
+    der Status. Dieser Stub nimmt deshalb die Form des echten 404 an, nicht
+    die des falschen.
+    """
+    return httpx.Response(
+        404,
+        headers={
+            "content-length": "0",
+            "cache-control": "no-store",
+            "x-cache": "MISS",
+            "set-cookie": f"X-Mapping-keomkfhe={backend}; path=/",
+        },
+        content=b"",
+        request=httpx.Request("GET", "https://www.zhlex.zh.ch/x"),
+    )
+
+
+async def test_ein_404_im_bestand_wird_wiederholt(monkeypatch):
+    """Der Kernbefund: Für 412.100 kam ein 404, am nächsten Tag die Seite."""
+    calls = _stub_safe_get(monkeypatch, [_resp_404_wie_gemessen(), _resp(200)])
+    result = await api_client.fetch_zhlex_metadata(SR, im_bestand=True)
+    assert result["found"] is True
+    assert len(calls) == 2
+
+
+async def test_eine_wiederholung_die_hilft_hinterlaesst_eine_spur(monkeypatch):
+    """Ob die Wiederholung hilft, war ungemessen. Ohne Spur bliebe es das."""
+    _stub_safe_get(monkeypatch, [_resp_404_wie_gemessen("56D9"), _resp(200)])
+    result = await api_client.fetch_zhlex_metadata(SR, im_bestand=True)
+    assert result["diagnostics"]["attempts"] == [
+        {"status": 404, "backend": "56D9"},
+        {"status": 200},
+    ]
+
+
+async def test_ein_erfolg_ohne_404_traegt_keine_diagnose(monkeypatch):
+    _stub_safe_get(monkeypatch, [httpx.ConnectError("refused"), _resp(200)])
+    result = await api_client.fetch_zhlex_metadata(SR, im_bestand=True)
+    assert result["found"] is True
+    assert "diagnostics" not in result
+
+
+async def test_ein_bleibender_404_im_bestand_meldet_den_widerspruch(monkeypatch):
+    calls = _stub_safe_get(monkeypatch, [_resp_404_wie_gemessen()])
+    result = await api_client.fetch_zhlex_metadata(SR, im_bestand=True)
+    assert len(calls) == api_client.METADATA_MAX_ATTEMPTS
+    assert result["found"] is False
+    assert result["status"] == 404
+    error = result["error"]
+    # Den Status nennen, den Widerspruch benennen …
+    assert "HTTP 404" in error
+    assert "Bestand" in error
+    assert f"{api_client.METADATA_MAX_ATTEMPTS} Versuche" in error
+    # … und nicht behaupten, was nicht gemessen ist.
+    assert "nicht auf zh.ch gefunden" not in error
+    # Kein Wiederholungsrat: Die Versuche sind gelaufen.
+    assert "später" not in error
+    assert "erneut" not in error
+
+
+async def test_ein_bleibender_404_liefert_die_diagnose_mit(monkeypatch):
+    _stub_safe_get(
+        monkeypatch,
+        [_resp_404_wie_gemessen("A"), _resp_404_wie_gemessen("B"), _resp_404_wie_gemessen("A")],
+    )
+    result = await api_client.fetch_zhlex_metadata(SR, im_bestand=True)
+    diag = result["diagnostics"]
+    assert [a["backend"] for a in diag["attempts"]] == ["A", "B", "A"]
+    assert diag["headers"] == {"content-length": "0", "x-cache": "MISS"}
+    assert diag["body_bytes"] == 0
+    assert "body_title" not in diag
+
+
+async def test_die_diagnose_liest_den_titel_einer_fehlerseite(monkeypatch):
+    """Eine Wartungs- oder Sperrseite hätte einen Körper. Ihr Titel unterscheidet
+    sie vom leeren echten 404."""
+    seite = httpx.Response(
+        404,
+        headers={"content-type": "text/html", "set-cookie": "andere=1; path=/"},
+        text="<html><title> Wartung </title></html>",
+        request=httpx.Request("GET", "https://www.zhlex.zh.ch/x"),
+    )
+    _stub_safe_get(monkeypatch, [seite])
+    result = await api_client.fetch_zhlex_metadata(SR, im_bestand=True)
+    diag = result["diagnostics"]
+    assert diag["body_title"] == "Wartung"
+    assert diag["headers"] == {"content-length": "37", "content-type": "text/html"}
+    # Nur das Affinitäts-Cookie zählt als Backend, kein beliebiges.
+    assert diag["attempts"][0] == {"status": 404}
+
+
+async def test_die_meldung_zaehlt_jeden_versuch(monkeypatch):
+    """Auch ein Netzfehler zwischen zwei 404 ist ein Versuch."""
+    _stub_safe_get(
+        monkeypatch,
+        [_resp_404_wie_gemessen(), httpx.ConnectError("x"), _resp_404_wie_gemessen()],
+    )
+    result = await api_client.fetch_zhlex_metadata(SR, im_bestand=True)
+    assert result["status"] == 404
+    assert "(3 Versuche)" in result["error"]
+
+
+async def test_der_letzte_ausgang_bestimmt_die_meldung(monkeypatch):
+    """404, dann ein Netzfehler: gemeldet wird der Netzfehler, die 404 bleiben
+    in der Diagnose sichtbar."""
+    _stub_safe_get(
+        monkeypatch,
+        [_resp_404_wie_gemessen(), _resp_404_wie_gemessen(), httpx.ConnectError("x")],
+    )
+    result = await api_client.fetch_zhlex_metadata(SR, im_bestand=True)
+    assert result["error"] == "Verbindung zu zh.ch fehlgeschlagen"
+    assert [a.get("status") for a in result["diagnostics"]["attempts"]] == [404, 404, None]
 
 
 async def test_ein_verbindungsfehler_wird_wiederholt(monkeypatch):

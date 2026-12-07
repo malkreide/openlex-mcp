@@ -398,6 +398,40 @@ die gepinnte IP, ein HTTPS-Proxy weist die IP-Literal-URL mit `Connection
 reset` ab. Dasselbe lässt `pytest -m live` den Metadaten-Test überspringen —
 das ist eine Grenze der Umgebung, kein Fehler der Quelle und keiner im Code.
 
+### Ein 404 von zh.ch für ein Gesetz im Bestand
+
+`test_live_get_law_metadata` war am 3.10., 5.10. und 30.11.2026 rot mit «Gesetz
+412.100 nicht auf zh.ch gefunden» (Issues #96, #98, #100), jeweils nur einen
+Tag lang. Der 404 kam jedes Mal direkt vom Permalink auf `www.zhlex.zh.ch`,
+ohne Weiterleitung. Die Zieladresse war am 7.12. dieselbe wie bei der
+Aufzeichnung vom 14.8., eine neue Fassung des Gesetzes war es also nicht.
+
+Seither gilt: Führt der Bestand das Gesetz, wiederholt der Server einen 404,
+und bleibt er, sagt die Meldung «HTTP 404 … obwohl der lokale Bestand den
+Erlass führt». Der Live-Test bleibt dann rot, und das ist gewollt. Die
+Meldung darf kein Wort aus `_TRANSIENT_METADATA_ERRORS` enthalten, sonst würde
+der Test übersprungen statt rot. Das hält ein unmarkierter Test in
+`test_live.py` fest.
+
+Beim nächsten roten Lauf zuerst `diagnostics` in der Zeile
+`metadata_unavailable` lesen (im Issue unter «Captured stderr»): Status und
+Backend je Versuch, Kopfzeilen, Länge des Körpers. Ein echter 404
+(unbekannte Nummer, 7.12.) ist leer, mit `content-length: 0`. Offen sind zwei
+Dinge: Wie sah der Körper des falschen 404 aus, und hilft eine Wiederholung
+nach Sekunden? Gerettete Abfragen loggt der Server als
+`metadata_recovered_after_404`. Der Live-Lauf zeigt das bei grünem Ergebnis
+nicht an.
+
+**Der HTTP-Client speichert keine Cookies.** Vor `www.zhlex.zh.ch` steht ein
+Load Balancer mit mindestens zwei Backends. Sein Cookie `X-Mapping-…` bindet
+an eines davon. Gemessen am 7.12.: Ein gültiger Wert wird ohne neues Cookie
+angenommen, ein ungültiger neu zugewiesen. Der geteilte Client hatte das
+Cookie gespeichert, und jede Wiederholung ging an dasselbe Backend. Das Jar
+direkt an `httpx.AsyncClient` geben. In `httpx.Cookies(...)` verpackt
+kopiert der Client es in ein Standard-Jar, und die Policy fällt still weg.
+Die erste Fassung dieses Fixes hatte genau das, und erst eine Probe gegen den
+echten Client zeigte es.
+
 ### Der Unit-Lauf geht nicht ans Netz
 
 Zwei autouse-Fixtures, beide ausser Kraft bei `@pytest.mark.live`:

@@ -9,6 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Ein 404 von zh.ch gilt nicht mehr ungeprüft als «nicht gefunden».** Am
+  3.10., 5.10. und 30.11.2026 antwortete der Permalink-Dienst für 412.100
+  (Volksschulgesetz) mit 404, am jeweils nächsten Tag wieder mit der
+  Weiterleitung. Der Server meldete dem Modell «Gesetz 412.100 nicht auf zh.ch
+  gefunden», im selben Ergebnis wie `cached_title='Volksschulgesetz'`. Führt der
+  lokale Bestand das Gesetz, wird ein 404 jetzt wiederholt. Bleibt er, nennt
+  die Meldung den Status und den Widerspruch zum Bestand, ohne Rat, es später
+  erneut zu versuchen. Ohne Bestandseintrag bleibt ein 404 eine Antwort.
+- **Der HTTP-Client speichert keine Cookies mehr.** Ein Load Balancer vor
+  `www.zhlex.zh.ch` bindet über das Cookie `X-Mapping-…` an ein Backend
+  (gemessen am 2026-12-07). Der prozessweit geteilte Client hatte es
+  gespeichert, und so ging jede Wiederholung und jeder spätere Tool-Aufruf an
+  das Backend der ersten Anfrage.
+
+### Added
+
+- **Diagnose für 404 gegen den Bestand, im Log und nicht im Ergebnis.**
+  `metadata_unavailable` trägt dann `diagnostics` mit Status und Backend je
+  Versuch, Kopfzeilen aus einer Positivliste sowie Länge und Titel des Körpers.
+  Hilft eine Wiederholung, schreibt der Server `metadata_recovered_after_404`.
+  Ob sie hilft, war bisher ungemessen.
+
 - **Die nächtliche Live-Suite ist wieder grün.** `test_live_update_cache`
   verlangte seit 0.3.0 weiterhin `ctx.info` — die Meldung, die 0.3.0 gemäss
   Spec `2026-07-28` (SEP-2577) bewusst entfernt hatte. Der Unit-Test war

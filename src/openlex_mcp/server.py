@@ -941,14 +941,26 @@ async def zhlaw_get_law_metadata(params: GetLawMetadataInput) -> MetadataRespons
         cache = _get_cache()
         cached_law = cache.get_by_sr_number(params.sr_number)
 
-        # Live-Metadaten von zh.ch
-        metadata = await api_client.fetch_zhlex_metadata(params.sr_number)
+        # Live-Metadaten von zh.ch. Der Bestand ist ein von zh.ch unabhängiger
+        # Zeuge, dass es das Gesetz gibt; widerspricht ihm ein 404, wird er
+        # wiederholt statt geglaubt.
+        metadata = await api_client.fetch_zhlex_metadata(
+            params.sr_number, im_bestand=cached_law is not None
+        )
         lexfind_url = api_client.build_lexfind_url(params.sr_number)
 
         found = bool(metadata.get("found"))
         error = None if found else metadata.get("error") or metadata.get("message")
+        # Die Diagnose geht ins Log und nicht ins Ergebnis: Sie trägt, was die
+        # Quelle mitschickt, und gehört nicht vor das Modell.
+        diagnostics = metadata.get("diagnostics")
+        extra = {"diagnostics": diagnostics} if diagnostics else {}
         if not found:
-            tlog.warning("metadata_unavailable", sr_number=params.sr_number, error=error)
+            tlog.warning("metadata_unavailable", sr_number=params.sr_number, error=error, **extra)
+        elif diagnostics:
+            # Die Wiederholung hat geholfen. Ohne diese Zeile bliebe genau das
+            # unsichtbar, was bisher ungemessen war.
+            tlog.warning("metadata_recovered_after_404", sr_number=params.sr_number, **extra)
 
         item = MetadataItem(
             sr_number=params.sr_number,
