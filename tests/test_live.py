@@ -6,13 +6,19 @@ Ausführen:  PYTHONPATH=src pytest -m live -v
 Deckt alle 8 MCP-Tools ab. Requires real network access:
   - HuggingFace rcds/swiss_legislation (dataset download, ~25 s)
   - www.zh.ch (HTML scraping, 1 HTTP request)
+
+Ausnahme: `test_ein_bleibender_404_im_bestand_gilt_nicht_als_netzstoerung`
+trägt keine `live`-Marke und läuft im Unit-Lauf mit, ohne Netz. Er prüft die
+Weiche `_is_transient` dieser Datei und steht deshalb hier.
 """
 
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 
 import openlex_mcp.api_client as api_client
@@ -163,6 +169,28 @@ _TRANSIENT_METADATA_ERRORS = ("Timeout bei zh.ch", "Verbindung", "Egress blockie
 
 def _is_transient(item) -> bool:
     return bool(item.error) and any(marker in item.error for marker in _TRANSIENT_METADATA_ERRORS)
+
+
+# Bewusst OHNE `live`-Marke: Läuft im Unit-Lauf mit, weil er die Weiche oben
+# gegen den Text prüft, den der Server wirklich erzeugt.
+async def test_ein_bleibender_404_im_bestand_gilt_nicht_als_netzstoerung(monkeypatch):
+    """Ein 404 für das Volksschulgesetz soll die Live-Suite rot machen.
+
+    Der Server wiederholt ihn jetzt selbst. Bleibt er, ist das ein Befund über
+    die Quelle und keine Netzstörung. Stünde in der Meldung eines der Wörter
+    aus `_TRANSIENT_METADATA_ERRORS`, etwa «Verbindung», würde der Test
+    übersprungen statt rot, und niemand erführe davon.
+    """
+
+    async def _immer_404(_client, url):
+        return httpx.Response(404, request=httpx.Request("GET", url)), url
+
+    monkeypatch.setattr(api_client.net, "safe_get", _immer_404)
+    monkeypatch.setattr(api_client, "get_client", lambda: None)
+
+    meta = await api_client.fetch_zhlex_metadata("412.100", im_bestand=True)
+    assert meta["found"] is False
+    assert not _is_transient(SimpleNamespace(error=meta["error"])), meta["error"]
 
 
 @pytest.mark.live

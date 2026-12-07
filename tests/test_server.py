@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 from structlog.testing import capture_logs
@@ -429,3 +430,95 @@ def test_http_app_cors_origins_from_env(monkeypatch):
     assert "https://claude.ai" in kwargs["allow_origins"]
     assert "https://example.ch" in kwargs["allow_origins"]
     assert "*" not in kwargs["allow_origins"]
+
+
+# ---------------------------------------------------------------------------
+# Tool 7: ein 404 von zh.ch gegen den Bestand
+# ---------------------------------------------------------------------------
+
+
+def _stub_metadata(monkeypatch, result: dict) -> AsyncMock:
+    stub = AsyncMock(return_value=result)
+    monkeypatch.setattr(srv.api_client, "fetch_zhlex_metadata", stub)
+    return stub
+
+
+@pytest.mark.asyncio
+async def test_metadata_gibt_den_bestand_als_zeugen_weiter(server_with_cache, monkeypatch):
+    stub = _stub_metadata(monkeypatch, {"found": True, "page_title": "Volksschulgesetz"})
+    with capture_logs() as logs:
+        await srv.zhlaw_get_law_metadata(srv.GetLawMetadataInput(sr_number="412.100"))
+    assert stub.await_args.kwargs == {"im_bestand": True}
+    # Ein glatter Erfolg ist kein Ereignis.
+    assert not [e for e in logs if e.get("event") == "metadata_recovered_after_404"]
+
+
+@pytest.mark.asyncio
+async def test_metadata_ohne_bestandseintrag_hat_keinen_zeugen(server_with_cache, monkeypatch):
+    stub = _stub_metadata(monkeypatch, {"found": False, "message": "nicht gefunden"})
+    await srv.zhlaw_get_law_metadata(srv.GetLawMetadataInput(sr_number="998.123"))
+    assert stub.await_args.kwargs == {"im_bestand": False}
+
+
+@pytest.mark.asyncio
+async def test_die_diagnose_geht_ins_log_nicht_ins_ergebnis(server_with_cache, monkeypatch):
+    diag = {
+        "attempts": [{"status": 404, "backend": "C660"}] * 3,
+        "headers": {"content-length": "0"},
+        "body_bytes": 0,
+    }
+    _stub_metadata(
+        monkeypatch,
+        {"found": False, "status": 404, "error": "HTTP 404 trotz Bestand", "diagnostics": diag},
+    )
+    with capture_logs() as logs:
+        resp = await srv.zhlaw_get_law_metadata(srv.GetLawMetadataInput(sr_number="412.100"))
+    entry = [e for e in logs if e.get("event") == "metadata_unavailable"]
+    assert entry, "kein metadata_unavailable im Log"
+    assert entry[0]["diagnostics"] == diag
+    dump = resp.model_dump_json()
+    assert "C660" not in dump
+    assert "diagnostics" not in dump
+
+
+@pytest.mark.asyncio
+async def test_eine_gerettete_abfrage_wird_geloggt(server_with_cache, monkeypatch):
+    """Ob die Wiederholung hilft, war bis jetzt ungemessen. Diese Zeile misst es."""
+    diag = {"attempts": [{"status": 404}, {"status": 200}]}
+    _stub_metadata(
+        monkeypatch, {"found": True, "page_title": "Volksschulgesetz", "diagnostics": diag}
+    )
+    with capture_logs() as logs:
+        resp = await srv.zhlaw_get_law_metadata(srv.GetLawMetadataInput(sr_number="412.100"))
+    assert resp.results[0].found is True
+    recovered = [e for e in logs if e.get("event") == "metadata_recovered_after_404"]
+    assert recovered, "die gerettete Abfrage hinterliess keine Spur"
+    assert recovered[0]["diagnostics"] == diag
+
+
+@pytest.mark.asyncio
+async def test_ein_bleibender_404_erreicht_das_modell_als_widerspruch(
+    server_with_cache, monkeypatch
+):
+    """Der Fall vom 30.11.2026, ganz durchgespielt: Werkzeug, Client und Schleife.
+
+    Vorher stand im Ergebnis «Gesetz 412.100 nicht auf zh.ch gefunden», neben
+    ``cached_title='Volksschulgesetz'``, also ein Widerspruch im selben Objekt.
+    """
+    calls: list[int] = []
+
+    async def _immer_404(_client, url):
+        calls.append(1)
+        return httpx.Response(404, request=httpx.Request("GET", url)), url
+
+    monkeypatch.setattr(srv.api_client.net, "safe_get", _immer_404)
+    monkeypatch.setattr(srv.api_client, "get_client", lambda: None)
+
+    resp = await srv.zhlaw_get_law_metadata(srv.GetLawMetadataInput(sr_number="412.100"))
+    item = resp.results[0]
+    assert len(calls) == srv.api_client.METADATA_MAX_ATTEMPTS
+    assert item.found is False
+    assert item.cached_title == "Volksschulgesetz"
+    assert "HTTP 404" in item.error
+    assert "Bestand" in item.error
+    assert "nicht auf zh.ch gefunden" not in item.error

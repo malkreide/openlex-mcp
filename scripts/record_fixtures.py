@@ -96,7 +96,10 @@ def _record_live_metadata(sr_number: str = "412.100") -> dict:
 
     async def _go() -> dict:
         try:
-            return await api_client.fetch_zhlex_metadata(sr_number)
+            # `im_bestand=True` wie im Server: 412.100 steht im Bestand, und der
+            # Server fragt mit diesem Wissen. Ohne es mässe der Rekorder den
+            # alten Pfad, auf dem ein 404 beim ersten Versuch endet.
+            return await api_client.fetch_zhlex_metadata(sr_number, im_bestand=True)
         finally:
             await api_client.aclose_client()
 

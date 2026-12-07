@@ -101,6 +101,31 @@ async def test_fetch_zhlex_metadata_404_returns_not_found(monkeypatch):
     assert meta["sr_number"] == "000.0"
 
 
+@respx.mock
+@pytest.mark.asyncio
+async def test_der_client_schickt_kein_affinitaets_cookie_zurueck(monkeypatch):
+    """Sonst landet jede Wiederholung beim Backend des ersten Versuchs.
+
+    Vor www.zhlex.zh.ch steht ein Load Balancer, dessen Cookie ``X-Mapping-…``
+    an ein Backend bindet (gemessen am 2026-12-07). Der geteilte Client hatte
+    es gespeichert und bei jeder weiteren Anfrage mitgeschickt. Die erste
+    Fassung dieser Sperre verpackte das Jar in ``httpx.Cookies(...)``. Der
+    Client kopierte es in ein Standard-Jar, die Policy war weg, und erst
+    eine Probe gegen den echten Client zeigte das. Deshalb läuft dieser Test
+    durch ``fetch_zhlex_metadata`` und nicht gegen das Jar allein.
+    """
+    ip = "203.0.113.10"
+    monkeypatch.setattr(api_client.net, "_resolve", _pin_resolver(ip))
+    url = api_client.build_zhlex_permalink_url("412.100")
+    route = respx.get(api_client.net._pin_url(url, ip)).mock(
+        return_value=httpx.Response(404, headers={"set-cookie": "X-Mapping-keomkfhe=C660; path=/"})
+    )
+    await api_client.fetch_zhlex_metadata("412.100", im_bestand=True)
+    await api_client.fetch_zhlex_metadata("412.100", im_bestand=True)  # zweiter Tool-Aufruf
+    assert route.call_count == 2 * api_client.METADATA_MAX_ATTEMPTS
+    assert [c.request.headers.get("cookie") for c in route.calls] == [None] * route.call_count
+
+
 # Die Wartezeit zwischen den Versuchen nullt die autouse-Fixture `_no_backoff`
 # aus `conftest.py`, indem sie `api_client._sleep` ersetzt. Die Tests unten
 # patchen sie deshalb nicht noch einmal selbst: Eine zweite Deklaration
