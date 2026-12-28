@@ -38,6 +38,12 @@ dependencies = [
     "pydantic-settings>=2.0.0",
     "structlog>=24.1.0,<27",
     "datasets>=2.14.0",
+    # Nur wegen `datasets` hier, der Server importiert pyarrow nicht selbst.
+    # pyarrow 27.0.0 liest JSON-Zeilen ab rund 1 MB nicht mehr («This parser
+    # can't support a document that big»), und `rcds/swiss_legislation` enthaelt
+    # solche: Der Bestand laesst sich dann nicht laden. Die Schranke erst heben,
+    # wenn tests/test_pyarrow_grosse_zeilen.py mit der neuen Version gruen ist.
+    "pyarrow<27",
 ]
 
 [project.optional-dependencies]

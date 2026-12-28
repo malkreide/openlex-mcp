@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Der Gesetzesbestand lädt wieder.** pyarrow 27.0.0, über `datasets`
+  mitinstalliert, bricht bei JSON-Zeilen ab rund 1 MB ab («This parser can't
+  support a document that big»). Der Download von `rcds/swiss_legislation`
+  scheiterte damit bei jeder frischen Installation, und die Live-Suite war seit
+  dem 21.12.2026 rot (#102). `pyarrow<27` hält die Version fest, die solche
+  Zeilen liest. Wer schon pyarrow 27 installiert hat, muss neu installieren.
 - **Ein 404 von zh.ch gilt nicht mehr ungeprüft als «nicht gefunden».** Am
   3.10., 5.10. und 30.11.2026 antwortete der Permalink-Dienst für 412.100
   (Volksschulgesetz) mit 404, am jeweils nächsten Tag wieder mit der
