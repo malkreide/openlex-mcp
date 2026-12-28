@@ -17,6 +17,18 @@ jobs:
         with:
           python-version: "3.11"
 
+      # Vor dem Bauen, weil danach nichts mehr rueckgaengig ist: PyPI nimmt die
+      # Version aus pyproject.toml, die MCP Registry die aus dem Tag. Am
+      # 28.12.2026 hiess der Tag mit Kommas statt Punkten; PyPI war gruen,
+      # und die Registry suchte eine Version, die es nicht gab.
+      - name: Tag gegen pyproject.toml pruefen
+        run: |
+          VERSION="$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          if [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
+            echo "::error::Der Tag heisst '$GITHUB_REF_NAME', erwartet ist 'v$VERSION'."
+            exit 1
+          fi
+
       - name: Install build tools
         run: pip install build
 
@@ -48,6 +60,10 @@ jobs:
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          # Liegt die Version schon auf PyPI, laeuft der Registry-Schritt trotzdem.
+          # Eine vergessene Versionserhoehung faengt die Tag-Pruefung oben ab.
+          skip-existing: true
 
   publish-mcp:
     name: Publish to MCP Registry
